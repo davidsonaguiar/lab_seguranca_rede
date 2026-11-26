@@ -18,7 +18,22 @@ server {
     client_max_body_size 1m;
     limit_req_status 429;
 
+    # Controle 1: Headers de Segurança
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-XSS-Protection "1; mode=block" always;
+
+    # Controle 2: Bloqueio explícito de área administrativa
+    location ^~ /admin {
+        return 403;
+    }
+
     location / {
+        # Controle 3: Restrição de Métodos HTTP permitidos
+        limit_except GET HEAD POST {
+            deny all;
+        }
+
         limit_req zone=per_client burst=10 nodelay;
         proxy_pass http://10.0.2.10;
         proxy_set_header Host $host;
