@@ -155,6 +155,178 @@ A ideia central de Defense in Depth começa a ficar mais concreta:
 
 > Não queremos uma barreira perfeita. Queremos múltiplas barreiras complementares, de forma que a falha ou comprometimento de uma delas não signifique automaticamente o comprometimento de toda a infraestrutura.
 
+### Minha análise dos cenários
+
+#### 1. O Firewall libera HTTP externo por engano
+
+O NGINX só consegue aplicar suas regras às requisições que realmente passam por ele. Se uma regra do Firewall também permitir acesso direto ao `web`, o NGINX será contornado nesse caminho e não poderá aplicar limites, autenticação ou bloqueios de URL a essa conexão.
+
+Neste laboratório existe outra barreira: o `web` aceita conexões TCP/80 somente quando a origem é `10.0.2.20`, endereço do `reverse_proxy`. Assim, mesmo simulando uma permissão acidental no Firewall, uma conexão direta originada no `roteador_borda` ainda deve ser descartada pelo firewall local do `web`.
+
+#### 2. O `web` é comprometido
+
+Se o `web` fosse comprometido, o Firewall ainda dificultaria iniciar conexões da DMZ para a LAN: a política `FORWARD DROP` não tem uma permissão para novas conexões DMZ → LAN. A saída da DMZ para a Internet também está permitida somente para o `reverse_proxy` e para destinos/portas específicos; o endereço do `web` não corresponde a essas permissões.
+
+Isso não isola totalmente o `web`. O tráfego entre ele e outros nós da mesma DMZ, como `reverse_proxy` e `dns`, é comutado diretamente e não passa pelo Firewall. Além disso, o firewall local do `web` controla conexões **de entrada**; não é uma barreira de saída independente. Por isso, segmentar a DMZ, limitar os serviços locais e manter o servidor atualizado continuam importantes. O Forward Proxy também não bloqueia automaticamente um servidor comprometido: ele foi configurado para os clientes que o utilizam, e não força todo o tráfego da rede a passar por ele.
+
+### Testes e evidências
+
+Antes dos testes, inicio o laboratório na pasta que contém este `lab.conf` e abro terminais para `roteador_borda`, `reverse_proxy`, `web`, `firewall` e `pc1`:
+
+```bash
+kathara lstart
+kathara connect roteador_borda
+kathara connect reverse_proxy
+kathara connect web
+kathara connect firewall
+kathara connect pc1
+```
+
+> **Atenção:** cada `kathara connect` deve ser executado em um terminal próprio. Os passos a seguir são testes controlados no laboratório; as alterações com `iptables` e na configuração em `/etc/nginx` são temporárias e podem ser perdidas ao reiniciar os nós.
+
+#### Teste 1 — regra específica no Reverse Proxy
+
+1. No `web`, crio um recurso de teste que possa ser servido pelo servidor HTTP:
+
+   ```bash
+   printf 'Area administrativa de teste\n' > /var/www/html/admin
+   ```
+
+2. No `roteador_borda`, testo primeiro o acesso normal ao Reverse Proxy e ao recurso de teste:
+
+   ```bash
+   curl -i --max-time 5 http://10.0.2.20/
+   curl -i --max-time 5 http://10.0.2.20/admin
+   ```
+
+   Antes de adicionar uma regra específica, espero que o NGINX encaminhe `/admin` ao `web`, que responde com o conteúdo criado. Isso demonstra que o NGINX, sozinho, não bloqueia esse recurso na configuração inicial.
+
+3. No `reverse_proxy`, edito `/etc/nginx/sites-available/default` e adiciono, **antes** do bloco `location /`, a regra:
+
+   ```nginx
+   location = /admin {
+       return 403;
+   }
+   ```
+
+4. Ainda no `reverse_proxy`, valido a sintaxe e recarrego o NGINX:
+
+   ```bash
+   nginx -t && service nginx reload
+   ```
+
+5. Repito os dois `curl` do passo 2 no `roteador_borda`. Agora `/` deve continuar sendo encaminhado, enquanto `/admin` deve retornar `403 Forbidden`. Consulto também `/var/log/nginx/access.log` no `reverse_proxy` para correlacionar os pedidos e os códigos HTTP.
+
+6. Para limpar o teste, removo a regra temporária do NGINX, valido e recarrego a configuração; no `web`, removo o arquivo de teste:
+
+   ```bash
+   # reverse_proxy: remova do arquivo a location = /admin adicionada no passo 3
+   nginx -t && service nginx reload
+
+   # web
+   rm /var/www/html/admin
+   ```
+
+Depois de configurar a regra, o NGINX protege `/admin` nas requisições que passam por ele. Isso não protege o caminho caso o acesso direto ao `web` seja possível; por isso também testo a regra acidental no Firewall.
+
+**Evidências deste teste — preencher após executar:**
+
+- Saída de `curl` para `/` e `/admin` antes da regra:
+  > _Cole aqui a saída ou indique o arquivo/captura._
+- Saída de `curl` para `/` e `/admin` depois da regra:
+  > _Cole aqui a saída ou indique o arquivo/captura._
+- Linhas correspondentes do `/var/log/nginx/access.log`:
+  > _Cole aqui as linhas ou indique o arquivo/captura._
+
+#### Teste 2 — simulação de uma permissão HTTP acidental no Firewall
+
+1. No `firewall`, registro os contadores atuais:
+
+   ```bash
+   iptables -vnL FORWARD --line-numbers
+   ```
+
+2. No mesmo nó, insiro uma permissão temporária para HTTP da WAN diretamente ao `web`, depois da regra de conexões estabelecidas:
+
+   ```bash
+   iptables -I FORWARD 2 -i eth0 -o eth2 \
+     -d 10.0.2.10 -p tcp --dport 80 -j ACCEPT
+   ```
+
+3. No `roteador_borda`, testo primeiro o caminho publicado pelo Reverse Proxy e depois o acesso direto ao servidor:
+
+   ```bash
+   curl -i --max-time 5 http://10.0.2.20/
+   curl -i --max-time 5 http://10.0.2.10/
+   ```
+
+   O acesso ao Reverse Proxy deve funcionar. Mesmo com a permissão temporária no Firewall, o acesso direto ao `web` deve falhar porque a origem não é `10.0.2.20` e a regra local de entrada do `web` descarta essa conexão.
+
+4. No `web`, consulto os contadores da cadeia `INPUT`; no `firewall`, consulto novamente os contadores de `FORWARD`. Assim verifico que a conexão direta atravessou a regra temporária do Firewall, mas foi barrada no próprio servidor:
+
+   ```bash
+   # web
+   iptables -vnL INPUT --line-numbers
+
+   # firewall
+   iptables -vnL FORWARD --line-numbers
+   ```
+
+5. Ao terminar, removo a permissão temporária no `firewall`:
+
+   ```bash
+   iptables -D FORWARD -i eth0 -o eth2 \
+     -d 10.0.2.10 -p tcp --dport 80 -j ACCEPT
+   ```
+
+   Confirmo que ela foi removida com `iptables -vnL FORWARD --line-numbers`.
+
+**Evidências deste teste — preencher após executar:**
+
+- Resultado do acesso ao Reverse Proxy:
+  > _Cole aqui a saída ou indique o arquivo/captura._
+- Resultado do acesso direto ao `web` com a regra temporária:
+  > _Cole aqui a saída ou indique o arquivo/captura._
+- Contadores do Firewall e do `INPUT` do `web` antes/depois:
+  > _Cole aqui as saídas ou indique o arquivo/captura._
+
+#### Teste 3 — limites após a simulação de comprometimento do `web`
+
+Não vou comprometer uma máquina de verdade; vou usar o próprio nó `web` para simular tentativas de comunicação iniciadas por ele.
+
+1. No `firewall`, anoto os contadores de `FORWARD`:
+
+   ```bash
+   iptables -vnL FORWARD --line-numbers
+   ```
+
+2. No `web`, tento alcançar um host da LAN:
+
+   ```bash
+   ping -c 3 10.0.1.10
+   ```
+
+   A tentativa deve falhar, pois não há uma regra permitindo novas conexões DMZ → LAN. Consulto novamente os contadores do Firewall para observar o tráfego descartado pela política `FORWARD DROP`.
+
+3. Para verificar o limite da segmentação, ainda no `web`, tento acessar o `reverse_proxy`, que está na mesma DMZ:
+
+   ```bash
+   curl -i --max-time 5 http://10.0.2.20/
+   ```
+
+   Essa requisição pode funcionar: como os dois nós estão na mesma rede, ela não atravessa o Firewall. Esse resultado mostra que a DMZ não possui isolamento entre seus próprios hosts nesta topologia.
+
+4. No `firewall`, comparo os contadores de `FORWARD` antes e depois. A tentativa para a LAN deve ser descartada ali; a comunicação direta entre hosts da DMZ não deve aparecer como tráfego encaminhado pelo Firewall.
+
+**Evidências deste teste — preencher após executar:**
+
+- Resultado do `ping` do `web` para `pc1`:
+  > _Cole aqui a saída ou indique o arquivo/captura._
+- Contadores de `FORWARD` antes/depois:
+  > _Cole aqui as saídas ou indique o arquivo/captura._
+- Resultado do acesso do `web` ao `reverse_proxy`:
+  > _Cole aqui a saída ou indique o arquivo/captura._
+
 ### SRL — Você é responsável por parte do caminho
 
 Nesta Task, nem todas as configurações necessárias serão fornecidas por mim

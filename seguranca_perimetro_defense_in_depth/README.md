@@ -97,7 +97,7 @@ Este teste bloqueia o trafego encaminhado de `pc2` com base no endereco MAC de o
 
 **Evidencia a guardar:** saida do ping antes e depois, MAC usado e contador da regra antes/depois.
 
-![alt text](imgs/image.png)
+![alt text](../imgs/image.png)
 
 ### L3-A — bloqueio de ICMP entre LAN e DMZ
 
@@ -144,8 +144,8 @@ Esta regra demonstra o bloqueio no sentido LAN → DMZ para esse par de endereco
 
 **Evidencia a guardar:** ping e capturas `tcpdump` antes/depois, junto com o contador da regra `DROP`.
 
-![alt text](imgs/image4.png)
-![alt text](imgs/image5.png)
+![alt text](../imgs/image4.png)
+![alt text](../imgs/image5.png)
 
 ### L3-B — bloqueio por endereco IP de destino
 
@@ -186,7 +186,7 @@ Este experimento demonstra o bloqueio por endereco IP de destino: todo o trafego
 
 **Investigacao — bloquear um IP e suficiente para proibir um site?** Nao necessariamente. Um dominio pode resolver para varios IPs, compartilhar um IP com outros sites ou mudar de endereco, especialmente ao usar CDN. Bloquear um IP pode afetar servicos legitimos hospedados no mesmo endereco e deixar outros enderecos do dominio acessiveis. O filtro por IP e util para um destino controlado e estavel, mas nao equivale a uma politica de bloqueio por dominio ou por aplicacao.
 
-![alt text](imgs/image2.png)
+![alt text](../imgs/image2.png)
 
 ### L4 — bloqueio de portas TCP/UDP associadas a P2P
 
@@ -227,7 +227,7 @@ Opcionalmente, um tracker publico como `tracker.qu.ax:6969` pode ser usado para 
 
 **Evidencia a guardar:** resultado da conexao TCP controlada antes/depois e contadores TCP/UDP. Nao use somente a mensagem do cliente como prova.
 
-![alt text](imgs/image3.png)
+![alt text](../imgs/image3.png)
 
 ## O bloqueio de portas impede BitTorrent?
 
